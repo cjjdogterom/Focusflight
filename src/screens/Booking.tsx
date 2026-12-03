@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../store'
 import { IconPlane, IconBack, IconCheck } from '../components/icons'
-import PlaneSprite from '../components/PlaneSprite'
 import { INTENTS, formatMinutes } from '../lib/flight'
 import { fetchDepartures, type Departure, type DeparturesResult } from '../lib/departures'
 import {
@@ -163,13 +162,14 @@ export default function Booking() {
 
         {/* the aircraft and the session length it gives */}
         <div className="card px-6 pt-5 pb-5 grid place-items-center overflow-hidden">
-          <PlaneSprite
-            className="w-28 h-28 object-contain drop-shadow-[0_12px_16px_rgba(0,0,0,0.5)]"
+          <img
+            src="/plane-klm-top.png"
+            alt=""
+            className="w-24 drop-shadow-[0_12px_16px_rgba(0,0,0,0.5)]"
             style={{ transform: 'rotate(18deg)' }}
           />
-          <p className="text-[11px] text-white/35 mt-1">KLM Boeing 737-800</p>
           {dest ? (
-            <div className="text-center mt-4">
+            <div className="text-center mt-6">
               <p className="text-[13px] text-white/50">Focussessie = echte vliegtijd</p>
               <p className="text-[34px] font-bold tracking-tight tabular-nums leading-tight">
                 ± {formatMinutes(durationMin)}
@@ -179,7 +179,7 @@ export default function Booking() {
               </p>
             </div>
           ) : (
-            <p className="text-[13px] text-white/45 mt-4 text-center">
+            <p className="text-[13px] text-white/45 mt-6 text-center">
               Kies een bestemming — de echte vliegtijd wordt je focussessie.
             </p>
           )}

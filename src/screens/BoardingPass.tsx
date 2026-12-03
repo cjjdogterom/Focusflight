@@ -1,6 +1,5 @@
 import { useStore } from '../store'
 import { IconBack } from '../components/icons'
-import PlaneSprite from '../components/PlaneSprite'
 import { liveryById } from '../data/liveries'
 import { formatMinutes, intentMeta } from '../lib/flight'
 import { euDestination, typicalFlightMinutes } from '../lib/flightplan'
@@ -71,7 +70,7 @@ export default function BoardingPass() {
               <p className="text-xs text-night-900/60 max-w-[7.5rem] truncate">{home.city}</p>
             </div>
             <div className="flex-1 flex flex-col items-center px-3 text-night-900/50">
-              <PlaneSprite className="w-10 h-10 object-contain" />
+              <img src="/plane-klm-top.png" alt="" className="w-9" />
               <div className="w-full flex items-center mt-1">
                 <span className="h-px flex-1 bg-night-900/20" />
                 <span className="px-1 font-mono text-[10px]">

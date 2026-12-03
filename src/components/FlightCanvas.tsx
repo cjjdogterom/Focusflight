@@ -131,16 +131,12 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     planeImg.current = img
     planeReady.current = false
 
-    // the photorealistic top-view render is a 747 — only that type uses it;
-    // the 737-800 is drawn by the 3D model in KLM colours
+    // the app's aircraft on the map: the photorealistic KLM top-view render
     photoReady.current = false
-    photoImg.current = null
-    if (aircraft.silhouette === 'b747') {
-      const ph = new Image()
-      ph.onload = () => (photoReady.current = true)
-      ph.src = '/plane-klm-top.png'
-      photoImg.current = ph
-    }
+    const ph = new Image()
+    ph.onload = () => (photoReady.current = true)
+    ph.src = '/plane-klm-top.png'
+    photoImg.current = ph
 
     try {
       plane3d.current?.dispose()
@@ -776,13 +772,15 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     drawTraffic(ctx, w, h)
 
     const planePx = 50 * (aircraft.scale || 1)
+    // the photo keeps the size it always had on the map, whatever the type
+    const photoPx = 50 * 1.42
 
     // aircraft (3D; heading relative to the rotated map)
     const [px, py] = planeScr
     const screenHeading = headingRad / D2R + rotCur.current / D2R
     if (photoReady.current && photoImg.current) {
       const im = photoImg.current
-      const ph = planePx * 1.15
+      const ph = photoPx * 1.15
       const pw = ph * (im.naturalWidth / im.naturalHeight)
       ctx.save()
       ctx.translate(px, py)

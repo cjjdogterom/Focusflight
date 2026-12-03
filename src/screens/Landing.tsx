@@ -3,7 +3,6 @@ import { MEMBERSHIP_CARDS, nextCard, distanceFact } from '../data/memberships'
 import { deriveCertificates } from '../lib/achievements'
 import { Card } from './Collection'
 import { formatDuration } from '../lib/flight'
-import PlaneSprite from '../components/PlaneSprite'
 
 export default function Landing() {
   const result = useStore((s) => s.lastResult)
@@ -37,7 +36,7 @@ export default function Landing() {
 
         {/* flight summary */}
         <div className="card p-6 w-full flex flex-col items-center gap-4">
-          <PlaneSprite className="w-28 h-28 object-contain drop-shadow-[0_12px_16px_rgba(0,0,0,0.5)]" />
+          <img src="/plane-klm-top.png" alt="" className="w-24 drop-shadow-[0_12px_16px_rgba(0,0,0,0.5)]" />
           <p className="text-[17px] font-semibold tabular-nums">
             {result.fromIata} → {result.toIata}
           </p>
