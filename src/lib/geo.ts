@@ -204,7 +204,7 @@ export function splitAtAntimeridian(points: LngLat[]): LngLat[][] {
  * wide (~15 km) at cruise. Collinear stretches (runway roll, final) are
  * untouched because their turn angle is ~0.
  */
-export function smoothTurns(coords: LngLat[]): LngLat[] {
+export function smoothTurns(coords: LngLat[], radiusKm?: (dNearKm: number) => number): LngLat[] {
   if (coords.length < 3) return coords
   const cum: number[] = [0]
   for (let i = 1; i < coords.length; i++) {
@@ -249,7 +249,7 @@ export function smoothTurns(coords: LngLat[]): LngLat[] {
       continue
     }
     const dNear = Math.min(cum[i], total - cum[i])
-    const radius = Math.min(15, Math.max(2.5, 2.5 + dNear * 0.12))
+    const radius = radiusKm ? radiusKm(dNear) : Math.min(15, Math.max(2.5, 2.5 + dNear * 0.12))
     let trim = radius * Math.tan(theta / 2)
     trim = Math.min(trim, dA * 0.45, dB * 0.45)
     if (trim < 0.15) {

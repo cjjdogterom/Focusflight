@@ -11,6 +11,26 @@ verdien je flight miles.
 Web-app / PWA, volledig lokaal (geen account, geen server). Geïnspireerd op de
 iOS-app *FocusFlight – Deepfocus Timer*, maar met eigen accenten.
 
+## Realistische vluchten vanaf Schiphol (v3)
+
+Elke vlucht vertrekt van **Schiphol** naar een van 32 grote Europese luchthavens en
+wordt gevlogen zoals een echte KLM **Boeing 737-800**:
+
+- **Baan in gebruik** – de live wind (METAR via `api/metar.js`, anders Open-Meteo)
+  plus het baanvoorkeurssysteem uit de AIP bepalen de startbaan; in de
+  **vluchtbriefing** kun je een andere toegestane baan kiezen.
+- **Echte vertrekroute** – alle 87 gepubliceerde SID's van Schiphol (AIP Nederland,
+  EHAM AD 2.22) met hun waypoints, bochten bij 500 ft, RF-bogen en 220 kt-limieten.
+- **Echte luchtwegen** – IFR-routes met airway-namen naar elke bestemming.
+- **Nadering** – landingsbaan op de verwachte wind ter plaatse, radarvectoren naar
+  de ILS, 3° glijpad, 50 ft over de drempel, uitrollen op de baan.
+- **Echte vliegtijd** – `src/lib/perf.ts` simuleert de vlucht per seconde
+  (startrol, 250 kt onder FL100, 290 kt / Mach 0.78, daling, eindnadering). De
+  uitkomst is de sessieduur; snelheid, hoogte en positie kloppen dus de hele vlucht.
+
+Navigatiedata opnieuw bouwen: zie `scripts/navdata/` (`build-navdata.mjs`).
+Controles: `scripts/dev/check-perf.ts` en `scripts/dev/check-plans.ts`.
+
 ## Snel starten
 
 Node draait lokaal in `~/.local/node` (staat niet in je globale PATH). Gebruik de

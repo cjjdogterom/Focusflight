@@ -1,8 +1,8 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
-import type { Route, RouteWaypoint } from '../lib/routeEngine'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
+import type { Route } from '../lib/routeEngine'
 import type { RunwayInfo } from '../lib/runwayGeo'
 import type { Aircraft, Livery } from '../types'
-import { positionAt, indexAtFraction, bearing, greatCirclePoints, type LngLat } from '../lib/geo'
+import { positionAt, indexAtFraction, greatCirclePoints, distanceKm, type LngLat } from '../lib/geo'
 import { buildPlaneSVG } from './AircraftSVG'
 import { Plane3D } from './Plane3D'
 import { WORLD_LAND } from '../data/worldLand'
@@ -25,6 +25,9 @@ interface Props {
   followMode: FollowMode
   mapStyle: MapStyle
   onUserInteract: () => void
+  /** briefing map: no aircraft, the planned path only. 'departure' frames
+   *  the runway + SID, 'arrival' the approach, 'route' the whole flight */
+  preview?: 'route' | 'departure' | 'arrival'
 }
 
 const wrapDl = (lon: number, center: number) => ((lon - center + 540) % 360) - 180
@@ -36,15 +39,26 @@ const MAX_PPD = 9000
 const CINE_PPD = 4200 // runway-level zoom for the takeoff sequence
 const CINE_EXIT_ALT = 1200 // metres: end of the cinematic climb-out
 
-const SEG_COLOR: Record<string, string> = { SID: '#8db4e8', ENROUTE: '#8db4e8', STAR: '#8db4e8' }
+// departure procedure amber, airways blue, approach violet — like the
+// procedure colours on a navigation display
+const SEG_COLOR: Record<string, string> = { SID: '#ffc24a', ENROUTE: '#8db4e8', STAR: '#b9a2ff' }
 
-const TILE_URL = (style: MapStyle, z: number, x: number, y: number) =>
+// Esri basemaps (free, no key; note the {z}/{y}/{x} order). The dark style
+// is the Dark Gray Canvas plus its separate place-name layer — the CARTO
+// dark tiles used before now require an API key.
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services'
+type TileLayer = 'base' | 'labels'
+const TILE_URL = (style: MapStyle, layer: TileLayer, z: number, x: number, y: number) =>
   style === 'sat'
-    ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`
-    : `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}@2x.png`
+    ? `${ESRI}/World_Imagery/MapServer/tile/${z}/${y}/${x}`
+    : layer === 'labels'
+      ? `${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/${z}/${y}/${x}`
+      : `${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${y}/${x}`
+/** deepest level each basemap is published at */
+const MAX_TILE_Z: Record<MapStyle, number> = { sat: 19, dark: 16 }
 
 const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas(
-  { route, aircraft, livery, followMode, mapStyle, onUserInteract },
+  { route, aircraft, livery, followMode, mapStyle, onUserInteract, preview },
   ref,
 ) {
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -71,6 +85,44 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
   const styleRef = useRef<MapStyle>(mapStyle)
   styleRef.current = mapStyle
   const chart = route.chart
+  const previewRef = useRef(preview)
+  previewRef.current = preview
+
+  // path distances once per route: where the SID ends and the approach starts
+  const geom = useMemo(() => {
+    const flat: LngLat[] = []
+    for (const seg of route.segments) flat.push(...seg)
+    const cum: number[] = [0]
+    for (let i = 1; i < flat.length; i++) cum.push(cum[i - 1] + distanceKm(flat[i - 1], flat[i]))
+    let lastSid = 0
+    let firstStar = flat.length - 1
+    if (route.fp) {
+      lastSid = cum.findIndex((c) => c >= route.fp!.sidEndKm - 0.05)
+      firstStar = cum.findIndex((c) => c >= route.fp!.arrStartKm - 0.05)
+      if (lastSid < 0) lastSid = 0
+      if (firstStar < 0) firstStar = flat.length - 1
+    } else if (route.waypoints.length) {
+      const nearest = (lon: number, lat: number) => {
+        let best = 0
+        let bd = Infinity
+        for (let i = 0; i < flat.length; i++) {
+          const d = (flat[i][0] - lon) ** 2 + (flat[i][1] - lat) ** 2
+          if (d < bd) {
+            bd = d
+            best = i
+          }
+        }
+        return best
+      }
+      const sids = route.waypoints.filter((wp) => wp.segment === 'SID')
+      const stars = route.waypoints.filter((wp) => wp.segment === 'STAR')
+      const a = sids.length ? sids[sids.length - 1] : route.waypoints[0]
+      const b = stars.length ? stars[0] : route.waypoints[route.waypoints.length - 1]
+      lastSid = nearest(a.lon, a.lat)
+      firstStar = nearest(b.lon, b.lat)
+    }
+    return { flat, cum, lastSid, firstStar }
+  }, [route])
 
   useEffect(() => {
     const img = new Image()
@@ -79,16 +131,22 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     planeImg.current = img
     planeReady.current = false
 
-    // the app's standard aircraft: the photorealistic top-view render
+    // the photorealistic top-view render is a 747 — only that type uses it;
+    // the 737-800 is drawn by the 3D model in KLM colours
     photoReady.current = false
-    const ph = new Image()
-    ph.onload = () => (photoReady.current = true)
-    ph.src = '/plane-klm-top.png'
-    photoImg.current = ph
+    photoImg.current = null
+    if (aircraft.silhouette === 'b747') {
+      const ph = new Image()
+      ph.onload = () => (photoReady.current = true)
+      ph.src = '/plane-klm-top.png'
+      photoImg.current = ph
+    }
 
     try {
       plane3d.current?.dispose()
-      plane3d.current = aircraft.silhouette === 'prop' ? null : new Plane3D(aircraft, livery)
+      // the briefing map shows no aircraft — don't spend a WebGL context on it
+      plane3d.current =
+        previewRef.current || aircraft.silhouette === 'prop' ? null : new Plane3D(aircraft, livery)
     } catch {
       plane3d.current = null
     }
@@ -166,21 +224,35 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
 
   const computeFit = () => {
     const { w, h } = size.current
-    const mid = route.points[Math.floor(route.points.length / 2)]
-    const cLon = mid[0]
-    const cLatRoute = mid[1]
-    let maxDl = 0.5
-    let maxDlat = 0.5
-    for (const [lon, lat] of route.points) {
-      maxDl = Math.max(maxDl, Math.abs(wrapDl(lon, cLon)))
-      maxDlat = Math.max(maxDlat, Math.abs(lat - cLatRoute))
+    // which stretch of the path to frame
+    let pts: LngLat[] = route.points
+    const pv = previewRef.current
+    if (pv === 'departure') {
+      const endKm = Math.max(28, (route.fp?.sidEndKm ?? 60) + 6)
+      pts = geom.flat.filter((_, i) => geom.cum[i] <= endKm)
+    } else if (pv === 'arrival') {
+      const total = geom.cum[geom.cum.length - 1]
+      const startKm = Math.min(total - 45, (route.fp?.arrStartKm ?? total - 60) - 8)
+      pts = geom.flat.filter((_, i) => geom.cum[i] >= startKm)
     }
-    const topInset = 120
-    const bottomInset = Math.min(250, h * 0.32)
+    if (pts.length < 2) pts = route.points
+    let lo0 = Infinity, lo1 = -Infinity, la0 = Infinity, la1 = -Infinity
+    const ref = pts[0][0]
+    for (const [lon, lat] of pts) {
+      const dl = wrapDl(lon, ref)
+      lo0 = Math.min(lo0, dl); lo1 = Math.max(lo1, dl)
+      la0 = Math.min(la0, lat); la1 = Math.max(la1, lat)
+    }
+    const cLon = ref + (lo0 + lo1) / 2
+    const cLatRoute = (la0 + la1) / 2
+    const maxDl = Math.max(pv ? 0.02 : 0.5, (lo1 - lo0) / 2)
+    const maxDlat = Math.max(pv ? 0.02 : 0.5, (la1 - la0) / 2)
+    const topInset = pv ? 62 : 120
+    const bottomInset = pv ? 58 : Math.min(250, h * 0.32)
     const usableH = Math.max(200, h - bottomInset - topInset)
     const cosc = Math.cos(cLatRoute * D2R)
     const ppdLon = (w * (chart ? 0.78 : 0.82)) / (2 * maxDl * (chart ? 1 : cosc))
-    const ppdLat = (usableH * 0.92) / (2 * maxDlat * (chart ? 1 / cosc : 1))
+    const ppdLat = (usableH * (pv ? 0.82 : 0.92)) / (2 * maxDlat * (chart ? 1 / cosc : 1))
     const ppd = clamp(Math.min(ppdLon, ppdLat), MIN_PPD, MAX_PPD)
     const cLat = cLatRoute - (bottomInset - topInset) / 2 / ppd
     return { cLon, cLat, ppd }
@@ -193,10 +265,20 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
   useEffect(() => {
     rotCur.current = 0
     headingCur.current = null
-    if (chart) {
+    if (preview) {
+      camMode.current = 'free'
+      anchorYF.current = 0.5
+      fitted.current = false
+      if (size.current.w) {
+        fitView()
+        fitted.current = true
+      }
+    } else if (chart) {
       camMode.current = 'cine'
       anchorYF.current = 0.58
-      view.current = { cLon: route.from.lon, cLat: route.from.lat, ppd: CINE_PPD }
+      // start on the runway the flight really departs from
+      const start = route.points[0]
+      view.current = { cLon: start[0], cLat: start[1], ppd: CINE_PPD }
       fitted.current = true
     } else {
       camMode.current = 'free'
@@ -204,14 +286,14 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
       fitted.current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route])
+  }, [route, preview])
 
   // ---- satellite tiles ----
-  const drawTiles = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+  const drawTiles = (ctx: CanvasRenderingContext2D, w: number, h: number, layer: TileLayer = 'base') => {
     const worldPx = view.current.ppd * 360
     const zRaw = Math.log2(worldPx / 256)
     const dprBoost = (window.devicePixelRatio || 1) >= 2 ? 0.85 : 0.25
-    const z = clamp(Math.round(zRaw + dprBoost), 2, 19)
+    const z = clamp(Math.round(zRaw + dprBoost), 2, MAX_TILE_Z[styleRef.current])
     const n = 2 ** z
     const sf = worldPx / (256 * n)
 
@@ -244,15 +326,15 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let txr = tx0; txr <= tx1; txr++) {
         const tx = ((txr % n) + n) % n
-        const key = `${styleRef.current}/${z}/${ty}/${tx}`
+        const key = `${styleRef.current}/${layer}/${z}/${ty}/${tx}`
         let img = tiles.current.get(key)
         if (img === undefined) {
-          if (tiles.current.size > 400) tiles.current.clear()
+          if (tiles.current.size > 700) tiles.current.clear()
           const el = new Image()
           el.crossOrigin = 'anonymous'
           el.onload = () => tiles.current.set(key, el)
           el.onerror = () => tiles.current.set(key, 'error')
-          el.src = TILE_URL(styleRef.current, z, tx, ty)
+          el.src = TILE_URL(styleRef.current, layer, z, tx, ty)
           tiles.current.set(key, 'loading')
           img = 'loading'
         }
@@ -262,6 +344,8 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
         const tsz = 256 * sf
         if (img instanceof HTMLImageElement) {
           ctx.drawImage(img, x, y, tsz + 0.6, tsz + 0.6)
+        } else if (layer === 'labels') {
+          // place names simply appear when their tile arrives
         } else {
           // fall back to a cached ancestor tile, scaled up (avoids black gaps
           // while zooming); otherwise a flat placeholder
@@ -272,7 +356,7 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
             const f = 2 ** up
             const ptx = Math.floor(tx / f)
             const pty = Math.floor(ty / f)
-            const pimg = tiles.current.get(`${styleRef.current}/${pz}/${pty}/${ptx}`)
+            const pimg = tiles.current.get(`${styleRef.current}/${layer}/${pz}/${pty}/${ptx}`)
             if (pimg instanceof HTMLImageElement) {
               const cs = 256 / f
               const cx0 = (tx % f) * cs
@@ -373,6 +457,7 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
       ctx.fillStyle = '#151a21'
       ctx.fillRect(0, 0, w, h)
       drawTiles(ctx, w, h)
+      if (styleRef.current === 'dark') drawTiles(ctx, w, h, 'labels')
     } else {
       const grad = ctx.createLinearGradient(0, 0, 0, h)
       grad.addColorStop(0, '#0b1730')
@@ -457,32 +542,10 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
 
     // ---- planned route ----
     if (chart) {
-      // the planned line follows the real geometry (runway roll, fly-by
-      // turns, final); waypoints only decide where the SID/STAR colours end
-      const flat: [number, number][] = []
-      for (const seg of route.segments) flat.push(...seg)
-      const nearestIdx = (wp: RouteWaypoint) => {
-        let best = -1
-        let bd = Infinity
-        for (let i = 0; i < flat.length; i++) {
-          const dx = flat[i][0] - wp.lon
-          const dy = flat[i][1] - wp.lat
-          const d = dx * dx + dy * dy
-          if (d < bd) {
-            bd = d
-            best = i
-          }
-        }
-        return best
-      }
-      let lastSid = 0
-      let firstStar = flat.length - 1
-      if (route.waypoints.length) {
-        const sids = route.waypoints.filter((wp) => wp.segment === 'SID')
-        const stars = route.waypoints.filter((wp) => wp.segment === 'STAR')
-        lastSid = nearestIdx(sids.length ? sids[sids.length - 1] : route.waypoints[0])
-        firstStar = nearestIdx(stars.length ? stars[0] : route.waypoints[route.waypoints.length - 1])
-      }
+      // the planned line follows the real geometry (runway roll, SID arcs,
+      // fly-by turns, final); colours change where the SID ends and where
+      // the approach vectors begin
+      const { flat, lastSid, firstStar } = geom
       const segAt = (i: number) => (i <= lastSid ? 'SID' : i >= firstStar ? 'STAR' : 'ENROUTE')
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
@@ -522,19 +585,58 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     }
 
     // flown portion — ends exactly at the aircraft for a smooth tip
-    const last = Math.max(1, indexAtFraction(route.points, t))
     const planeScr = project(cur.pos[0], cur.pos[1])
-    ctx.strokeStyle = chart ? 'rgba(125,170,250,0.9)' : '#4fc3f7'
-    ctx.lineWidth = chart ? 2.6 : 3
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.beginPath()
-    for (let i = 0; i <= last; i++) {
-      const [x, y] = project(route.points[i][0], route.points[i][1])
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
+    if (!previewRef.current) {
+      // points[last] is the last vertex BEHIND the aircraft
+      const last = indexAtFraction(route.points, t)
+      ctx.strokeStyle = chart ? 'rgba(255,255,255,0.92)' : '#4fc3f7'
+      ctx.lineWidth = chart ? 2.6 : 3
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      for (let i = 0; i <= last; i++) {
+        const [x, y] = project(route.points[i][0], route.points[i][1])
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
+      }
+      ctx.lineTo(planeScr[0], planeScr[1])
+      ctx.stroke()
     }
-    ctx.lineTo(planeScr[0], planeScr[1])
-    ctx.stroke()
+
+    // runway idents at the real thresholds (the strips themselves are in the
+    // imagery / base map)
+    for (const rw of [route.runways?.dep, route.runways?.arr]) {
+      if (!rw || !rw.real) continue
+      const [x0, y0] = project(rw.threshold[0], rw.threshold[1])
+      const [x1, y1] = project(rw.end[0], rw.end[1])
+      const lenPx = Math.hypot(x1 - x0, y1 - y0)
+      if (lenPx < 46 || x0 < -80 || x0 > w + 80 || y0 < -80 || y0 > h + 80) continue
+      // centreline of the runway in use
+      ctx.save()
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'
+      ctx.lineWidth = 1.2
+      ctx.setLineDash([6, 5])
+      ctx.beginPath()
+      ctx.moveTo(x0, y0)
+      ctx.lineTo(x1, y1)
+      ctx.stroke()
+      ctx.setLineDash([])
+      const ux = (x1 - x0) / lenPx
+      const uy = (y1 - y0) / lenPx
+      const lx = x0 - ux * 20
+      const ly = y0 - uy * 20
+      ctx.font = '700 11px -apple-system, system-ui, sans-serif'
+      const txt = `RWY ${rw.ident}`
+      const tw = ctx.measureText(txt).width + 12
+      ctx.fillStyle = 'rgba(10,14,20,0.86)'
+      ctx.beginPath()
+      ctx.roundRect(lx - tw / 2, ly - 9, tw, 18, 5)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(txt, lx, ly + 0.5)
+      ctx.restore()
+    }
 
     // airway labels + waypoints (labels stay horizontal in rotated view)
     if (chart) {
@@ -546,6 +648,7 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
         const wp = route.waypoints[i]
         if (wp.airway && wp.airway !== lastAw) {
           lastAw = wp.airway
+          if (wp.segment === 'SID' || wp.airway === 'DCT') continue
           const prev = i === 0 ? { lon: route.from.lon, lat: route.from.lat } : route.waypoints[i - 1]
           const [x0, y0] = project(prev.lon, prev.lat)
           const [x1, y1] = project(wp.lon, wp.lat)
@@ -598,6 +701,13 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     for (const a of [route.from, route.to]) {
       const [x, y] = project(a.lon, a.lat)
       if (x < -60 || x > w + 60 || y < -60 || y > h + 60) continue
+      // zoomed in far enough to see the runway: its own label takes over
+      const rw = a === route.from ? route.runways?.dep : route.runways?.arr
+      if (rw?.real) {
+        const [rx0, ry0] = project(rw.threshold[0], rw.threshold[1])
+        const [rx1, ry1] = project(rw.end[0], rw.end[1])
+        if (Math.hypot(rx1 - rx0, ry1 - ry0) >= 46) continue
+      }
       ctx.font = '700 11px -apple-system, system-ui, sans-serif'
       const txt = `\u2708 ${a.iata}`
       const tw = ctx.measureText(txt).width
@@ -656,6 +766,11 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
       // red beacon, soft ~1.2s pulse on the fuselage
       const bp = Math.sin((tm % 1200) / 1200 * Math.PI * 2)
       dot(0, -ph * 0.05, pw * 0.018, '255,40,40', Math.max(0, bp) ** 3 * 0.45)
+    }
+
+    if (previewRef.current) {
+      drawFurniture(ctx, w, h)
+      return
     }
 
     drawTraffic(ctx, w, h)
@@ -781,11 +896,11 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
   }
 
   const drawFurniture = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
-    const hudTop = h - 196 // just above the big-type HUD
+    const hudTop = previewRef.current ? h + 2 : h - 196 // just above the big-type HUD
     ctx.font = '9px -apple-system, system-ui, sans-serif'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    const att = styleRef.current === 'sat' ? '\u00a9 ESRI \u00b7 NIET VOOR NAVIGATIE' : '\u00a9 CARTO \u00b7 NIET VOOR NAVIGATIE'
+    const att = '\u00a9 ESRI \u00b7 NIET VOOR NAVIGATIE'
     ctx.strokeStyle = 'rgba(0,0,0,0.6)'
     ctx.lineWidth = 2.5
     ctx.strokeText(att, 14, hudTop - 8)
@@ -817,7 +932,7 @@ const FlightCanvas = forwardRef<FlightCanvasHandle, Props>(function FlightCanvas
     rafRef.current = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(rafRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route, aircraft, livery])
+  }, [route, aircraft, livery, preview])
 
   useEffect(() => {
     const wrap = wrapRef.current

@@ -137,5 +137,6 @@ export function aircraftById(id: string): Aircraft {
   return BY_ID[id] ?? AIRCRAFT[0]
 }
 
-// The app now always flies one standard aircraft (never shown to the user).
-export const STANDARD = aircraftById('b747')
+// Every flight is flown by KLM's European workhorse, the 737-800 — the flight
+// physics (lib/perf.ts) are modelled on exactly this type.
+export const STANDARD = aircraftById('b737')

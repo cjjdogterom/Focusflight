@@ -5,6 +5,7 @@ import { primeFx } from './lib/audio'
 import Onboarding from './screens/Onboarding'
 import Home from './screens/Home'
 import Booking from './screens/Booking'
+import Briefing from './screens/Briefing'
 import BoardingPass from './screens/BoardingPass'
 import ActiveFlight from './screens/ActiveFlight'
 import Landing from './screens/Landing'
@@ -57,6 +58,7 @@ export default function App() {
       {screen === 'onboarding' && <Onboarding />}
       {screen === 'home' && <Home />}
       {screen === 'booking' && <Booking />}
+      {screen === 'briefing' && <Briefing />}
       {screen === 'boarding' && <BoardingPass />}
       {screen === 'flying' && <ActiveFlight />}
       {screen === 'landing' && <Landing />}

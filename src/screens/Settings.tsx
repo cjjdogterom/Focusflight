@@ -13,8 +13,6 @@ export default function Settings() {
   const setSound = useStore((s) => s.setSound)
   const strictMode = useStore((s) => s.strictMode)
   const setStrict = useStore((s) => s.setStrict)
-  const transitMode = useStore((s) => s.transitMode)
-  const setTransit = useStore((s) => s.setTransit)
 
   const [pickingHome, setPickingHome] = useState(false)
 
@@ -74,19 +72,13 @@ export default function Settings() {
           on={strictMode}
           onChange={setStrict}
         />
-        <Toggle
-          label="Doorreis-modus"
-          hint="Je volgende vlucht vertrekt vanaf je laatste bestemming — sessies rijgen zich aaneen tot een wereldreis"
-          on={transitMode}
-          onChange={setTransit}
-        />
 
         <div className="card p-4 text-[13px] text-white/55 leading-relaxed">
           <p className="avlabel mb-1.5">Over deze app</p>
-          Route AMS–BCN: echte OFP-route (SID KUDAD 3E · N872 · UM728/UN857 ·
-          STAR ALBER 2W), bron: operationeel vluchtplan — niet voor echte navigatie.
-          Kaartdata: Natural Earth (publiek domein) · luchthavens: OurAirports. Echte
-          merknamen en livery's uitsluitend voor privégebruik.
+          Vluchten vertrekken vanaf Schiphol naar grote Europese luchthavens. Banen en
+          vertrekroutes (SID's): AIP Nederland, EHAM AD 2.22. Luchtwegroutes: RouteFinder.
+          Baankeuze op live wind (METAR / Open-Meteo). Vluchtprofiel: Boeing 737-800
+          (EUROCONTROL-prestatiedata). Banen: OurAirports. Niet voor echte navigatie.
         </div>
 
         <button

@@ -1,4 +1,4 @@
-import { airportByIata } from '../data/airports'
+import { euDestination } from './flightplan'
 
 // Real upcoming departures from Schiphol, via our own /api/flights proxy
 // (see api/flights.js). You "check in" on one of these and fly it: the
@@ -86,7 +86,8 @@ function toDeparture(f: RawFlight): Departure | null {
   if (f.mainFlight && f.mainFlight !== f.name) return null // skip codeshare shadows
   // departed, cancelled, tomorrow, or gate already closed: too late to board
   if (['DEP', 'CNX', 'TOM', 'GTD'].some((s) => f.states.includes(s))) return null
-  const airport = airportByIata(f.dest)
+  // only destinations the app can plan end-to-end (runways, SID, real route)
+  const airport = euDestination(f.dest)
   if (!airport) return null
   const d = new Date(f.schedule)
   if (Number.isNaN(d.getTime())) return null
@@ -151,9 +152,9 @@ function demoBoard(): Departure[] {
   }
   const rows: [string, string, string, string, string | null, 'green' | 'red' | null, string][] = [
     ['KL 1673', 'KLM', 'BCN', 'Barcelona', 'Nu instappen', 'green', 'B24'],
-    ['KL 605', 'KLM', 'SFO', 'San Francisco', 'Gate gaat dicht', 'red', 'E18'],
+    ['KL 1009', 'KLM', 'LHR', 'Londen', 'Gate gaat dicht', 'red', 'D18'],
     ['AF 1241', 'Air France', 'CDG', 'Parijs', 'Naar de gate', null, 'C11'],
-    ['EY 78', 'Etihad', 'AUH', 'Abu Dhabi', 'Vertraagd', 'red', 'F7'],
+    ['LH 993', 'Lufthansa', 'FRA', 'Frankfurt', 'Vertraagd', 'red', 'B17'],
     ['KL 1775', 'KLM', 'BER', 'Berlijn', null, null, 'B36'],
   ]
   return rows.map(([flightNo, airline, destIata, destCity, status, tone, gate], i) => {

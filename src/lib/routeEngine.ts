@@ -11,6 +11,7 @@ import {
 import { runwayFor, departurePath, arrivalPath, type RunwayInfo } from './runwayGeo'
 import routesData from '../data/routes.json'
 import { AMS_BCN_ROUTE, type CuratedWaypoint, type RouteSegment, type WaypointType } from '../data/routeAmsBcn'
+import type { FlightPlan } from './flightplan'
 
 export type { WaypointType, RouteSegment }
 
@@ -38,6 +39,9 @@ export interface Route {
   /** metres of ground roll at each end of `points` (takeoff roll / roll-out) —
    *  the flight profile pins its runway physics to exactly these lengths */
   groundM?: { dep: number; arr: number }
+  /** full flight plan (runway, SID, levels, simulated profile inputs) —
+   *  present on every flight planned by lib/flightplan */
+  fp?: FlightPlan
 }
 
 const ROUTE_CATALOG = routesData as unknown as Record<string, number[][]>

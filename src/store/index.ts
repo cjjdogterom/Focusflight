@@ -1,11 +1,11 @@
 import { create } from 'zustand'
 import type { FlightLogEntry, Intent } from '../types'
-import { AIRPORTS, airportByIata } from '../data/airports'
+import { airportByIata } from '../data/airports'
 import { STANDARD } from '../data/aircraft'
 import { LIVERIES } from '../data/liveries'
-import { getRoute, type Route } from '../lib/routeEngine'
-import { fetchRealRoute } from '../lib/routeFetch'
-import { flightMinutes, milesFor } from '../lib/flight'
+import type { Route } from '../lib/routeEngine'
+import { EU_DESTINATIONS, ORIGIN_IATA, planFlight, type PlanResult } from '../lib/flightplan'
+import { milesFor } from '../lib/flight'
 import { newlyUnlocked } from '../data/memberships'
 import { deriveStamps, certificatesEarnedAt } from '../lib/achievements'
 import type { SoundscapeId } from '../lib/audio'
@@ -26,6 +26,7 @@ export type Screen =
   | 'onboarding'
   | 'home'
   | 'booking'
+  | 'briefing'
   | 'boarding'
   | 'flying'
   | 'landing'
@@ -39,6 +40,9 @@ export interface BookingDraft {
   /** departure override — null means home base / transit position */
   originIata: string | null
   destinationIata: string | null
+  /** runway overrides chosen in the briefing — null = the runway in use */
+  depRwy: string | null
+  arrRwy: string | null
   aircraftId: string
   liveryId: string
   intent: Intent
@@ -78,6 +82,8 @@ interface State {
 
   booking: BookingDraft
   boarding: BoardingInfo | null
+  /** the flight plan shown in the briefing — this exact plan is flown */
+  planned: PlanResult | null
   active: ActiveFlight | null
   lastResult: FlightLogEntry | null
   /** membership card earned on the most recent landing, if any */
@@ -105,6 +111,7 @@ interface State {
   getOrigin: () => string | null
 
   updateBooking: (patch: Partial<BookingDraft>) => void
+  setPlanned: (p: PlanResult | null) => void
   pickRandomDestination: () => void
   startBoarding: (info?: Partial<BoardingInfo>) => void
   beginFlight: () => Promise<void>
@@ -127,13 +134,16 @@ function gateCode(): string {
   return `${'ABCD'[Math.floor(Math.random() * 4)]}${1 + Math.floor(Math.random() * 24)}`
 }
 function flightNo(): string {
-  return `FF${100 + Math.floor(Math.random() * 899)}`
+  // KLM's European flights carry four-digit numbers
+  return `KL${1000 + Math.floor(Math.random() * 999)}`
 }
 
 const DEFAULT_BOOKING: BookingDraft = {
   originIata: null,
   destinationIata: null,
-  aircraftId: STANDARD.id, // fixed standard aircraft (never shown)
+  depRwy: null,
+  arrRwy: null,
+  aircraftId: STANDARD.id, // fixed standard aircraft: KLM 737-800
   liveryId: LIVERIES[0].id, // KLM
   intent: 'work',
 }
@@ -151,6 +161,7 @@ export const useStore = create<State>((set, get) => ({
 
   booking: { ...DEFAULT_BOOKING },
   boarding: null,
+  planned: null,
   active: null,
   lastResult: null,
   newCardId: null,
@@ -162,7 +173,8 @@ export const useStore = create<State>((set, get) => ({
   totalMiles: 0,
 
   init: async () => {
-    const homeIata = await getSetting<string | null>('homeIata', null)
+    // every flight departs from Schiphol for now, so that is the home base
+    const homeIata = (await getSetting<string | null>('homeIata', null)) ?? ORIGIN_IATA
     const soundOn = await getSetting<boolean>('soundOn', true)
     const soundscape = await getSetting<SoundscapeId>('soundscape', 'cabin')
     const strictMode = await getSetting<boolean>('strictMode', false)
@@ -257,10 +269,9 @@ export const useStore = create<State>((set, get) => ({
     return last?.toIata ?? s.homeIata
   },
 
-  getBookingOrigin: () => {
-    const s = get()
-    return s.booking.originIata ?? s.getOrigin()
-  },
+  // for now every flight departs from Schiphol: only AMS has the full
+  // runway + SID data that the flight planning needs
+  getBookingOrigin: () => ORIGIN_IATA,
 
   addSquawk: (text) => {
     const t = text.trim()
@@ -274,37 +285,57 @@ export const useStore = create<State>((set, get) => ({
     void patchActiveFlight({ clock: { elapsedMs, running, wallMs: Date.now() } })
   },
 
-  updateBooking: (patch) => set((s) => ({ booking: { ...s.booking, ...patch } })),
+  updateBooking: (patch) =>
+    set((s) => {
+      // a new destination starts from the runways in use again
+      const reset =
+        patch.destinationIata !== undefined && patch.destinationIata !== s.booking.destinationIata
+          ? { depRwy: null, arrRwy: null }
+          : {}
+      return { booking: { ...s.booking, ...reset, ...patch } }
+    }),
+
+  setPlanned: (planned) => set({ planned }),
 
   pickRandomDestination: () => {
-    const home = get().getBookingOrigin()
-    const pool = AIRPORTS.filter((a) => a.iata !== home)
-    const dest = pool[Math.floor(Math.random() * pool.length)]
-    set((s) => ({ booking: { ...s.booking, destinationIata: dest.iata } }))
+    const dest = EU_DESTINATIONS[Math.floor(Math.random() * EU_DESTINATIONS.length)]
+    get().updateBooking({ destinationIata: dest.iata })
   },
 
   startBoarding: (info) =>
-    set({
-      screen: 'boarding',
+    set((s) => ({
+      screen: 'briefing',
+      planned: null,
+      // every briefing starts from the runways in use
+      booking: { ...s.booking, depRwy: null, arrRwy: null },
       // real flight data (check-in on the departure board) overrides the
       // generated boarding info — flight number and gate come from Schiphol
-      boarding: { seat: seatCode(), gate: gateCode(), flightNo: flightNo(), ...info },
-    }),
+      boarding: {
+        seat: seatCode(),
+        gate: gateCode(),
+        flightNo: flightNo(),
+        // only real values override — a flight without a gate yet keeps ours
+        ...Object.fromEntries(Object.entries(info ?? {}).filter(([, v]) => v != null)),
+      },
+    })),
 
   beginFlight: async () => {
-    const { booking, boarding } = get()
-    const from = airportByIata(get().getBookingOrigin() ?? '')
-    const to = booking.destinationIata ? airportByIata(booking.destinationIata) : undefined
-    if (!from || !to) return
+    const { booking, boarding, planned } = get()
+    if (!booking.destinationIata) return
     const info = boarding ?? { seat: seatCode(), gate: gateCode(), flightNo: flightNo() }
-    // real waypoints for any pair (usually already cached by the prefetch);
-    // hard 4s cap so boarding never hangs on a slow network
-    const fetched = await Promise.race([
-      fetchRealRoute(from, to),
-      new Promise<null>((r) => window.setTimeout(() => r(null), 4000)),
-    ])
-    const route = getRoute(from, to, fetched)
-    const durationSec = flightMinutes(route.distanceKm, STANDARD) * 60
+    // fly exactly the plan from the briefing (runway, SID, landing runway);
+    // without one, plan for calm wind on the preferred runways
+    const result =
+      planned && planned.plan.dest === booking.destinationIata
+        ? planned
+        : planFlight(booking.destinationIata, undefined, new Date(), {
+            depRwy: booking.depRwy,
+            arrRwy: booking.arrRwy,
+          })
+    if (!result) return
+    const route: Route = result.route
+    // the session lasts exactly as long as the simulated flight
+    const durationSec = Math.round(result.plan.durationSec)
     const active: ActiveFlight = {
       route,
       aircraftId: booking.aircraftId,
@@ -316,7 +347,7 @@ export const useStore = create<State>((set, get) => ({
       gate: info.gate,
       flightNo: info.flightNo,
     }
-    set({ active, screen: 'flying', activeSquawks: [] })
+    set({ active, screen: 'flying', activeSquawks: [], planned: null })
     // persist only when this tab owns the flight lock — never hijack a
     // flight that is still running in another window
     if (await acquireFlightLock()) {

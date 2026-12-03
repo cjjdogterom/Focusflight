@@ -9,31 +9,48 @@ import {
 import { useFullscreen } from '../lib/fullscreen'
 import { aircraftById } from '../data/aircraft'
 import { liveryById } from '../data/liveries'
-import { buildProfile, type FlightProfile } from '../lib/profile'
-import { positionAt, distanceKm } from '../lib/geo'
+import { buildProfile738, type FlightState, type Phase } from '../lib/perf'
+import { KT, FT } from '../lib/atmosphere'
+import { positionAt, distanceKm, bearing } from '../lib/geo'
 import { startAmbience, stopAmbience, playGear, SOUNDSCAPES } from '../lib/audio'
-import runwaysData from '../data/runways.json'
 
-const RUNWAYS = runwaysData as unknown as Record<string, { lengthM: number; ident: string }>
-
-const PHASE_NL: Record<string, string> = {
+const PHASE_NL: Record<Phase, string> = {
   roll: 'Startrol',
+  initial: 'Vertrek',
   climb: 'Klimmen',
-  cruise: 'Kruishoogte',
+  cruise: 'Kruisvlucht',
   descent: 'Daling',
-  landing: 'Landing',
+  approach: 'Nadering',
+  landing: 'Uitrollen',
   arrived: 'Geland',
 }
 
-function phaseAt(tSec: number, durationSec: number, p: FlightProfile): string {
-  const s = p.segments
-  if (tSec >= durationSec) return 'arrived'
-  if (tSec < s.roll) return 'roll'
-  if (tSec < s.roll + s.climb) return 'climb'
-  if (tSec < s.roll + s.climb + s.cruise) return 'cruise'
-  if (tSec < s.roll + s.climb + s.cruise + s.descent) return 'descent'
-  return 'landing'
+/** altitude the way a crew reads it: feet low down, flight levels above */
+function altLabel(altM: number): string {
+  const ft = altM / FT
+  if (ft < 5000) return `${(Math.round(Math.max(0, ft) / 10) * 10).toLocaleString('nl-NL')} ft`
+  return `FL${String(Math.round(ft / 100)).padStart(3, '0')}`
 }
+
+interface Tel {
+  gsKt: number
+  kmh: number
+  altM: number
+  vsFpm: number
+  mach: number
+  heading: number
+  dtgKm: number
+}
+
+const telOf = (st: FlightState, heading: number, pathM: number): Tel => ({
+  gsKt: Math.round(st.gsMs / KT),
+  kmh: Math.round(st.gsMs * 3.6),
+  altM: st.altM,
+  vsFpm: Math.round(st.vsFpm / 50) * 50,
+  mach: st.mach,
+  heading: Math.round(heading) % 360,
+  dtgKm: Math.max(0, (pathM - st.s) / 1000),
+})
 
 /** "29 min" / "1 u 43 m" — big-type formatting like the reference app */
 function bigTime(totalSec: number): string {
@@ -82,28 +99,33 @@ export default function ActiveFlight() {
   const aircraft = aircraftById(active.aircraftId)
   const livery = liveryById(active.liveryId)
   const duration = active.durationSec
-  const routeKm = active.route.distanceKm
 
-  const depRwy = RUNWAYS[active.route.from.iata] ?? { lengthM: 3200, ident: '?' }
-  const arrRwy = RUNWAYS[active.route.to.iata] ?? { lengthM: 3000, ident: '?' }
-
+  // the simulated 737-800 flight along this exact route: its duration IS the
+  // session, so speed, altitude and position are the real ones throughout
   const profile = useMemo(() => {
-    // the profile pins its runway physics to the exact ground geometry, so
-    // acceleration and braking on the map match the real aircraft
+    const fp = active.route.fp
+    if (fp) return buildProfile738(fp.perf)
+    // a flight persisted by an older version: simulate over its geometry
     let pathKm = 0
     const pts = active.route.points
     for (let i = 1; i < pts.length; i++) pathKm += distanceKm(pts[i - 1], pts[i])
-    return buildProfile(duration, aircraft, {
-      pathKm,
-      // fallbacks for flights persisted before groundM existed
-      depRollM: active.route.groundM?.dep ?? Math.min(1600, depRwy.lengthM * 0.85),
-      arrRollM: active.route.groundM?.arr ?? Math.min(1400, arrRwy.lengthM * 0.75),
+    return buildProfile738({
+      pathM: pathKm * 1000,
+      depElevM: 0,
+      arrElevM: 0,
+      trackDeg: bearing(
+        [active.route.from.lon, active.route.from.lat],
+        [active.route.to.lon, active.route.to.lat],
+      ),
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active.startedAtMs])
+  // 1 for every planned flight; only an old persisted flight is re-timed
+  const simScale = profile.durationSec / duration
+  const pathM = profile.pathM
 
   const [remaining, setRemaining] = useState(duration)
-  const [phase, setPhase] = useState<string>('roll')
+  const [phase, setPhase] = useState<Phase>('roll')
   const [pct, setPct] = useState(0)
   const [paused, setPaused] = useState(!!active.resume?.paused)
   const [offline, setOffline] = useState(!navigator.onLine)
@@ -117,14 +139,20 @@ export default function ActiveFlight() {
   const [clock, setClock] = useState(() =>
     new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
   )
-  const [tel, setTel] = useState({ speedKmh: 0, altitudeM: 0, heading: 0, dtgKm: routeKm })
+  const [tel, setTel] = useState<Tel>({
+    gsKt: 0, kmh: 0, altM: active.route.fp?.perf.depElevM ?? 0, vsFpm: 0, mach: 0, heading: 0, dtgKm: pathM / 1000,
+  })
 
-  const procedures = useMemo(() => {
-    if (!active.route.chart) return null
-    const sid = active.route.waypoints.find((w) => w.segment === 'SID' && w.airway)?.airway
-    const star = active.route.waypoints.find((w) => w.segment === 'STAR' && w.airway)?.airway
-    return { sid, star }
-  }, [active.route])
+  const fp = active.route.fp
+  const depIdent = active.route.runways?.dep?.ident
+  const arrIdent = active.route.runways?.arr?.ident
+  // what the crew is flying right now: SID, cruise level or the approach
+  const clearance =
+    phase === 'roll' || phase === 'initial' || phase === 'climb'
+      ? [fp?.sidName, depIdent ? `RWY ${depIdent}` : null]
+      : phase === 'cruise'
+        ? [fp ? `FL${fp.cruiseFL}` : null]
+        : [arrIdent ? `ILS RWY ${arrIdent}` : null]
 
   useEffect(() => {
     // restored after a reload/offline period: pick the clock up where the
@@ -145,7 +173,7 @@ export default function ActiveFlight() {
     setPaused(pausedRef.current)
     setRemaining(Math.max(0, Math.ceil(duration - initialSec)))
     setPct(Math.min(100, (initialSec / duration) * 100))
-    setPhase(phaseAt(initialSec, duration, profile))
+    setPhase(profile.at(initialSec * simScale).phase)
 
     const tick = (now: number) => {
       if (startRef.current === 0) {
@@ -155,54 +183,43 @@ export default function ActiveFlight() {
           // so place the plane and telemetry at the frozen position once
           pauseStart.current = now
           const tSec = Math.min(duration, initialElapsedMs / 1000)
-          const distFrac = profile.distFrac(tSec)
-          const dyn = profile.telemetry(tSec)
-          mapRef.current?.update(distFrac, dyn.altitudeM)
-          setTel({
-            speedKmh: dyn.speedKmh,
-            altitudeM: dyn.altitudeM,
-            heading: Math.round(positionAt(active.route.points, distFrac).heading),
-            dtgKm: Math.max(0, routeKm * (1 - distFrac)),
-          })
+          const st = profile.at(tSec * simScale)
+          mapRef.current?.update(st.distFrac, st.aglM)
+          setTel(telOf(st, positionAt(active.route.points, st.distFrac).heading, pathM))
         }
       }
       if (!pausedRef.current) {
         const elapsedMs = now - startRef.current - pausedAccum.current
         const tSec = Math.min(duration, elapsedMs / 1000)
-        const distFrac = profile.distFrac(tSec)
-        const dyn = profile.telemetry(tSec)
-        mapRef.current?.update(distFrac, dyn.altitudeM)
+        const st = profile.at(tSec * simScale)
+        const distFrac = st.distFrac
+        mapRef.current?.update(distFrac, st.aglM)
 
-        // landing gear: retract passing ~90 m in the climb, extend passing
-        // ~480 m on final — phase-based so throttled tabs can't miss it
-        if (!gearUpRef.current && tSec < duration * 0.3 && dyn.altitudeM > 90) {
+        // landing gear: up with a positive rate just after lift-off, down
+        // passing 2000 ft on the glide path — height above the field, and
+        // phase-based so throttled tabs can't miss it
+        if (!gearUpRef.current && tSec < duration * 0.3 && st.aglM > 30) {
           gearUpRef.current = true
           if (soundOnRef.current) playGear('up')
         }
-        if (!gearDownRef.current && tSec > duration * 0.5 && dyn.altitudeM < 480) {
+        if (!gearDownRef.current && tSec > duration * 0.5 && st.aglM < 610) {
           gearDownRef.current = true
           // only audible while still airborne (skip straight to touchdown = silent)
-          if (dyn.altitudeM > 0 && soundOnRef.current) playGear('down')
+          if (st.aglM > 5 && soundOnRef.current) playGear('down')
         }
 
         const remain = Math.max(0, Math.ceil(duration - tSec))
         if (remain !== lastRemain.current) {
           lastRemain.current = remain
           setRemaining(remain)
-          setPhase(phaseAt(tSec, duration, profile))
+          setPhase(st.phase)
           setPct((tSec / duration) * 100)
           setClock(new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }))
         }
         const q = Math.floor(elapsedMs / 250)
         if (q !== lastTel.current) {
           lastTel.current = q
-          const heading = positionAt(active.route.points, distFrac).heading
-          setTel({
-            speedKmh: dyn.speedKmh,
-            altitudeM: dyn.altitudeM,
-            heading: Math.round(heading),
-            dtgKm: Math.max(0, routeKm * (1 - distFrac)),
-          })
+          setTel(telOf(st, positionAt(active.route.points, distFrac).heading, pathM))
         }
 
         if (tSec >= duration && !doneRef.current) {
@@ -359,16 +376,30 @@ export default function ActiveFlight() {
               </span>
             </p>
             <p className="text-[12px] text-white/60 mt-0.5">
-              {PHASE_NL[phase] ?? phase}
-              {procedures?.sid && procedures?.star ? ` · ${procedures.sid} → ${procedures.star}` : ''} · RWY{' '}
-              {['descent', 'landing', 'arrived'].includes(phase)
-                ? active.route.runways?.arr?.ident ?? arrRwy.ident
-                : active.route.runways?.dep?.ident ?? depRwy.ident}
+              {[PHASE_NL[phase], ...clearance].filter(Boolean).join(' · ')}
             </p>
-            <p className="font-mono text-[11px] text-white/45 mt-0.5 tabular-nums">
-              {tel.speedKmh} km/u · {tel.altitudeM.toLocaleString('nl-NL')} m ·{' '}
-              {String(tel.heading).padStart(3, '0')}°
-            </p>
+            <div className="font-mono text-[11px] text-white/55 mt-1 tabular-nums leading-[1.45]">
+              <p>
+                GS {tel.gsKt} kt
+                <span className="text-white/35"> · {tel.kmh} km/u</span>
+              </p>
+              <p>
+                {altLabel(tel.altM)}
+                <span className="text-white/35">
+                  {' '}· {Math.max(0, Math.round(tel.altM)).toLocaleString('nl-NL')} m
+                </span>
+                {Math.abs(tel.vsFpm) >= 100 && (
+                  <span>
+                    {' '}
+                    {tel.vsFpm > 0 ? '↑' : '↓'} {Math.abs(tel.vsFpm).toLocaleString('nl-NL')} ft/min
+                  </span>
+                )}
+              </p>
+              <p>
+                HDG {String(tel.heading).padStart(3, '0')}°
+                {tel.mach >= 0.4 && <span className="text-white/35"> · M {tel.mach.toFixed(2)}</span>}
+              </p>
+            </div>
             {offline && (
               <p className="text-[11px] font-semibold text-amber-300/90 mt-1">
                 Offline — je vlucht loopt gewoon door
